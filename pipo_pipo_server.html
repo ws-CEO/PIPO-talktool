@@ -1,0 +1,1723 @@
+<!DOCTYPE html>
+<html lang="ja" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>pipo - クール＆ダーク リアルタイムチャット</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- GitHub Pages / 静的HTML単体で確実にリアルタイム通信するための MQTT over WebSocket & Gun.js -->
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/gun/gun.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-base: #060608;
+      --bg-panel: rgba(16, 16, 20, 0.88);
+      --border-subtle: rgba(255, 255, 255, 0.08);
+      --accent-blue: #3b82f6;
+      --accent-glow: rgba(59, 130, 246, 0.25);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: var(--bg-base);
+      background-image:
+        radial-gradient(circle at 15% 15%, rgba(37, 99, 235, 0.14) 0%, transparent 45%),
+        radial-gradient(circle at 85% 85%, rgba(15, 23, 42, 0.55) 0%, transparent 50%);
+      color: #e4e4e7;
+      margin: 0;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    .font-mono {
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    .glass-panel {
+      background: var(--bg-panel);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--border-subtle);
+      box-shadow:
+        0 20px 50px rgba(0, 0, 0, 0.78),
+        inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+      color: #ffffff;
+      border: 1px solid rgba(96, 165, 250, 0.35);
+      box-shadow: 0 4px 18px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+      transition: all 0.18s ease;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
+      transform: translateY(-1px);
+      box-shadow: 0 6px 24px rgba(59, 130, 246, 0.4);
+    }
+
+    .btn-primary:active:not(:disabled) {
+      transform: translateY(0);
+    }
+
+    .input-dark {
+      background: rgba(9, 9, 12, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: #f4f4f5;
+      transition: border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+
+    .input-dark:focus {
+      outline: none;
+      border-color: #3b82f6;
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.18);
+    }
+
+    .bubble-me {
+      background: linear-gradient(135deg, #2563eb 0%, #1e40af 100%);
+      color: #ffffff;
+      border-radius: 16px 16px 4px 16px;
+      border: 1px solid rgba(147, 197, 253, 0.25);
+      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.22);
+    }
+
+    .bubble-other {
+      background: rgba(24, 24, 30, 0.96);
+      color: #e4e4e7;
+      border-radius: 16px 16px 16px 4px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+    }
+
+    @keyframes popIn {
+      0% { opacity: 0; transform: translateY(6px) scale(0.98); }
+      100% { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    .animate-pop-in {
+      animation: popIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    @keyframes vanish15s {
+      0%, 75% { opacity: 1; filter: blur(0px); }
+      100% { opacity: 0; filter: blur(4px); }
+    }
+
+    .ephemeral-vanishing {
+      animation: vanish15s 15s linear forwards;
+    }
+
+    /* カスタムスクロールバー */
+    ::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.14);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.28);
+    }
+  </style>
+</head>
+<body class="antialiased selection:bg-blue-600/40 selection:text-white">
+
+  <!-- トースト通知エリア -->
+  <div id="toast-container" class="fixed top-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- ========================================== -->
+  <!-- 1. セットアップ / ログイン画面 -->
+  <!-- ========================================== -->
+  <div id="setup-screen" class="min-h-screen flex items-center justify-center p-4">
+    <div class="glass-panel w-full max-w-md rounded-2xl p-6 sm:p-8 animate-pop-in">
+      <!-- ヘッダーロゴ＆アクション -->
+      <div class="flex items-center justify-between mb-6">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-blue-600/20 border border-blue-500/40 flex items-center justify-center font-mono font-bold text-blue-400 text-lg">
+            P
+          </div>
+          <div>
+            <h1 class="text-lg font-bold tracking-tight text-white leading-none">pipo</h1>
+            <p class="text-[11px] font-mono text-zinc-500 mt-1">GITHUB PAGES P2P RELAY CHAT</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-2">
+          <button onclick="openFriendsModal()" class="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-300 transition">
+            フレンド
+          </button>
+          <button onclick="openDmModal()" class="relative px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-300 transition">
+            DM
+            <span id="setup-dm-badge" class="hidden absolute -top-1.5 -right-1.5 px-1.5 py-0.2 rounded-full bg-blue-600 text-[10px] font-bold text-white">0</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 個人用IDカード -->
+      <div class="mb-5 p-3 rounded-xl bg-zinc-950/90 border border-zinc-800/90 flex items-center justify-between">
+        <div>
+          <div class="text-[10px] uppercase tracking-wider text-zinc-500 font-mono flex items-center gap-1.5">
+            <span>YOUR PERSONAL ID</span>
+            <span id="cloud-status-dot" class="inline-block w-1.5 h-1.5 rounded-full bg-amber-500" title="PIPOサーバー接続状態"></span>
+            <span id="relay-mode-label" class="text-[9px] text-amber-400">CONNECTING PIPO SERVER...</span>
+          </div>
+          <div id="setup-personal-id" class="text-sm font-mono font-semibold text-blue-400 tracking-wider mt-0.5">PP-0000-0000</div>
+        </div>
+        <button onclick="copyPersonalId()" class="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-300 transition">
+          IDコピー
+        </button>
+      </div>
+
+      <!-- アバター設定 -->
+      <div class="mb-4">
+        <label class="block text-xs font-medium text-zinc-400 mb-2">アバター設定</label>
+        <div class="flex items-center gap-3.5 mb-2.5">
+          <div id="setup-avatar-preview" class="w-14 h-14 rounded-2xl bg-zinc-900 border border-zinc-700 flex items-center justify-center text-lg font-bold text-zinc-200 overflow-hidden shrink-0">
+            P
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <div class="flex items-center gap-2">
+              <label class="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700/80 text-xs text-zinc-200 cursor-pointer transition">
+                画像アップロード
+                <input type="file" accept="image/*" onchange="handleAvatarUpload(event, 'setup')" class="hidden">
+              </label>
+              <button id="setup-clear-avatar-btn" onclick="clearCustomAvatar('setup')" class="hidden px-2 py-1.5 rounded-lg bg-zinc-900 hover:bg-red-950/60 border border-zinc-800 text-xs text-zinc-400 hover:text-red-400 transition">
+                解除
+              </button>
+            </div>
+            <span class="text-[11px] text-zinc-500">画像または下のプリセットから選択</span>
+          </div>
+        </div>
+        <!-- プリセットアバター選択グリッド -->
+        <div id="setup-avatar-presets" class="grid grid-cols-6 gap-2 p-2.5 rounded-xl bg-zinc-950/80 border border-zinc-800/80"></div>
+      </div>
+
+      <!-- ニックネーム入力 -->
+      <div class="mb-4">
+        <label class="block text-xs font-medium text-zinc-400 mb-1.5">ニックネーム</label>
+        <input id="setup-nickname" type="text" maxlength="20" placeholder="表示名を入力" oninput="updateAvatarPreview('setup')" class="input-dark w-full px-3.5 py-2.5 rounded-xl text-sm">
+      </div>
+
+      <!-- ルームコード入力 -->
+      <div class="mb-6">
+        <div class="flex items-center justify-between mb-1.5">
+          <label class="text-xs font-medium text-zinc-400">ルームコード（あいことば）</label>
+          <button onclick="generateRandomRoom()" class="text-[11px] font-mono text-blue-400 hover:text-blue-300">
+            ランダム生成
+          </button>
+        </div>
+        <input id="setup-room" type="text" maxlength="32" placeholder="例: PIPO-1024" class="input-dark w-full px-3.5 py-2.5 rounded-xl text-sm font-mono">
+      </div>
+
+      <!-- 入室ボタン -->
+      <button id="join-room-btn" onclick="joinRoom()" class="btn-primary w-full py-3 rounded-xl font-semibold text-sm tracking-wide">
+        ルームに接続する
+      </button>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- 2. チャットルーム画面 -->
+  <!-- ========================================== -->
+  <div id="chat-screen" class="hidden h-screen flex flex-col max-w-4xl mx-auto sm:p-4">
+    <div class="glass-panel flex-1 flex flex-col sm:rounded-2xl overflow-hidden">
+      <!-- トップヘッダー -->
+      <header class="px-4 py-3 bg-zinc-950/80 border-b border-zinc-800/80 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-3 min-w-0">
+          <button onclick="leaveRoom()" class="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-400 hover:text-white transition shrink-0">
+            ← 退出
+          </button>
+          <div class="min-w-0">
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-mono font-bold text-blue-400">pipo</span>
+              <span class="text-zinc-700">/</span>
+              <h2 id="header-room-name" class="text-sm font-mono font-bold text-white truncate">ROOM</h2>
+            </div>
+            <div class="flex items-center gap-2 mt-0.5">
+              <span class="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+              <span id="header-member-count" class="text-[10px] font-mono text-zinc-400">1 ONLINE</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button onclick="copyInviteLink()" class="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-300 transition">
+            招待
+          </button>
+          <button onclick="toggleMembersDrawer()" class="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-300 transition">
+            参加者
+          </button>
+          <button onclick="openFriendsModal()" class="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-300 transition">
+            フレンド
+          </button>
+          <button onclick="openDmModal()" class="relative px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-300 transition">
+            DM
+            <span id="chat-dm-badge" class="hidden absolute -top-1.5 -right-1.5 px-1.5 py-0.2 rounded-full bg-blue-600 text-[10px] font-bold text-white">0</span>
+          </button>
+          <button id="header-profile-btn" onclick="openProfileModal()" class="w-8 h-8 rounded-xl bg-zinc-900 border border-zinc-700 flex items-center justify-center text-xs font-bold text-white overflow-hidden">
+            P
+          </button>
+        </div>
+      </header>
+
+      <!-- サブバー：自分のID & モード切替 -->
+      <div class="px-4 py-2 bg-zinc-950/50 border-b border-zinc-800/60 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div class="flex items-center gap-2">
+          <span class="font-mono text-zinc-500">ID:</span>
+          <span id="bar-personal-id" class="font-mono text-zinc-300">PP-0000-0000</span>
+          <button onclick="copyPersonalId()" class="text-blue-400 hover:text-blue-300 font-mono underline">copy</button>
+        </div>
+        <div class="flex items-center gap-4">
+          <label class="flex items-center gap-1.5 cursor-pointer text-zinc-400 hover:text-zinc-200 select-none">
+            <input id="toggle-live-typing" type="checkbox" checked onchange="handleTypingInput()" class="accent-blue-600 rounded">
+            <span>ライブ文字共有</span>
+          </label>
+          <label class="flex items-center gap-1.5 cursor-pointer text-zinc-400 hover:text-zinc-200 select-none">
+            <input id="toggle-ephemeral" type="checkbox" class="accent-amber-500 rounded">
+            <span>15秒で消去</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- メッセージタイムライン -->
+      <main id="messages-container" class="flex-1 overflow-y-auto p-4 space-y-3">
+        <!-- 1人待機時の案内バナー -->
+        <div id="solo-empty-banner" class="my-6 p-4 rounded-xl bg-zinc-950/70 border border-zinc-800/80 text-center max-w-sm mx-auto">
+          <div class="text-xs font-semibold text-zinc-300 mb-1">現在ルームにはあなただけが接続しています</div>
+          <div class="text-[11px] text-zinc-500 mb-3">GitHub公開URLとルームコードを共有するとリアルタイムで会話できます</div>
+          <button onclick="copyInviteLink()" class="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs text-blue-400 font-mono transition">
+            招待URL＆ルームコードをコピー
+          </button>
+        </div>
+      </main>
+
+      <!-- ライブタイピング表示エリア -->
+      <div id="live-typing-area" class="px-4 py-1.5 min-h-[26px] bg-zinc-950/40 border-t border-zinc-900 flex flex-col gap-1"></div>
+
+      <!-- クイックタグドロワー -->
+      <div id="stamp-drawer" class="hidden px-4 py-2.5 bg-zinc-950/90 border-t border-zinc-800/80 grid grid-cols-4 sm:grid-cols-8 gap-1.5"></div>
+
+      <!-- 入力フォーム -->
+      <footer class="p-3 bg-zinc-950/90 border-t border-zinc-800/80 flex items-center gap-2">
+        <button onclick="toggleStampDrawer()" class="px-2.5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-mono text-zinc-400 hover:text-white transition shrink-0">
+          TAG
+        </button>
+        <input id="chat-input" type="text" maxlength="500" placeholder="メッセージを入力..." oninput="handleTypingInput()" onkeydown="if(event.key==='Enter') sendMessage()" class="input-dark flex-1 px-3.5 py-2.5 rounded-xl text-sm">
+        <button onclick="sendMessage()" class="btn-primary px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold shrink-0">
+          送信
+        </button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- モーダル1: 参加者一覧 -->
+  <!-- ========================================== -->
+  <div id="members-modal" class="hidden fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-panel w-full max-w-md rounded-2xl p-5 animate-pop-in">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="text-sm font-bold text-white">ルーム接続メンバー</h3>
+        <button onclick="toggleMembersDrawer()" class="text-zinc-400 hover:text-white text-sm px-2 py-1">✕</button>
+      </div>
+      <div id="members-list" class="space-y-2 max-h-80 overflow-y-auto"></div>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- モーダル2: フレンド管理 -->
+  <!-- ========================================== -->
+  <div id="friends-modal" class="hidden fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-panel w-full max-w-md rounded-2xl p-5 animate-pop-in">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="text-sm font-bold text-white">フレンドリスト</h3>
+        <button onclick="closeFriendsModal()" class="text-zinc-400 hover:text-white text-sm px-2 py-1">✕</button>
+      </div>
+
+      <div class="mb-4 p-3 rounded-xl bg-zinc-950/90 border border-zinc-800 flex items-center justify-between">
+        <div>
+          <div class="text-[10px] font-mono text-zinc-500">YOUR PERSONAL ID</div>
+          <div id="modal-personal-id" class="text-xs font-mono font-semibold text-blue-400">PP-0000-0000</div>
+        </div>
+        <button onclick="copyPersonalId()" class="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] text-zinc-300">
+          コピー
+        </button>
+      </div>
+
+      <div class="mb-4 space-y-2">
+        <div class="text-xs text-zinc-400 font-medium">個人用IDでフレンド追加</div>
+        <div class="flex gap-2">
+          <input id="friend-id-input" type="text" placeholder="PP-XXXX-XXXX" class="input-dark flex-1 px-3 py-2 rounded-xl text-xs font-mono uppercase">
+          <input id="friend-memo-input" type="text" placeholder="表示名(任意)" class="input-dark w-28 px-3 py-2 rounded-xl text-xs">
+          <button onclick="addFriendByInput()" class="btn-primary px-3 py-2 rounded-xl text-xs font-semibold shrink-0">
+            追加
+          </button>
+        </div>
+      </div>
+
+      <div id="friends-list" class="space-y-2 max-h-64 overflow-y-auto"></div>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- モーダル3: ダイレクトメッセージ (DM) -->
+  <!-- ========================================== -->
+  <div id="dm-modal" class="hidden fixed inset-0 z-40 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+    <div class="glass-panel w-full max-w-2xl h-[520px] max-h-[88vh] rounded-2xl flex flex-col overflow-hidden animate-pop-in">
+      <!-- DMモーダルヘッダー -->
+      <div class="px-4 py-3 bg-zinc-950/90 border-b border-zinc-800 flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <span class="text-xs font-mono font-bold text-blue-400">DIRECT MESSAGE</span>
+          <span class="text-[11px] text-zinc-500">1対1 個別トーク</span>
+        </div>
+        <button onclick="closeDmModal()" class="text-zinc-400 hover:text-white text-sm px-2 py-1">✕</button>
+      </div>
+
+      <div class="flex-1 flex flex-col sm:flex-row overflow-hidden">
+        <!-- 左ペイン：スレッド一覧＆新規ID入力 -->
+        <div class="w-full sm:w-60 bg-zinc-950/70 border-b sm:border-b-0 sm:border-r border-zinc-800/80 flex flex-col shrink-0">
+          <div class="p-2.5 border-b border-zinc-800/80 flex gap-1.5">
+            <input id="dm-new-target-id" type="text" placeholder="相手のID (PP-...)" class="input-dark flex-1 px-2.5 py-1.5 rounded-lg text-xs font-mono uppercase">
+            <button onclick="startDmByInput()" class="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white shrink-0">
+              開く
+            </button>
+          </div>
+          <div id="dm-thread-list" class="flex-1 overflow-y-auto p-2 space-y-1 max-h-28 sm:max-h-none"></div>
+        </div>
+
+        <!-- 右ペイン：トーク履歴＆送信欄 -->
+        <div class="flex-1 flex flex-col bg-zinc-950/30 overflow-hidden">
+          <div id="dm-chat-header" class="px-4 py-2.5 border-b border-zinc-800/70 flex items-center justify-between min-h-[46px]">
+            <span class="text-xs text-zinc-500">左の一覧または個人用IDから相手を選択してください</span>
+          </div>
+
+          <div id="dm-messages-area" class="flex-1 overflow-y-auto p-4 space-y-2.5">
+            <div class="h-full flex items-center justify-center text-xs text-zinc-600 font-mono">
+              NO THREAD SELECTED
+            </div>
+          </div>
+
+          <div id="dm-input-bar" class="hidden p-2.5 bg-zinc-950/90 border-t border-zinc-800/80 flex items-center gap-2">
+            <input id="dm-message-input" type="text" maxlength="500" placeholder="DMメッセージを入力..." onkeydown="if(event.key==='Enter') sendDirectMessage()" class="input-dark flex-1 px-3 py-2 rounded-xl text-xs sm:text-sm">
+            <button onclick="sendDirectMessage()" class="btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold shrink-0">
+              送信
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- モーダル4: プロフィール編集 -->
+  <!-- ========================================== -->
+  <div id="profile-modal" class="hidden fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-panel w-full max-w-sm rounded-2xl p-5 animate-pop-in">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="text-sm font-bold text-white">プロフィール設定</h3>
+        <button onclick="closeProfileModal()" class="text-zinc-400 hover:text-white text-sm px-2 py-1">✕</button>
+      </div>
+
+      <div class="mb-4 p-2.5 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-between">
+        <span class="text-[10px] font-mono text-zinc-500">PERSONAL ID</span>
+        <span id="edit-personal-id" class="text-xs font-mono font-semibold text-blue-400">PP-0000-0000</span>
+      </div>
+
+      <div class="mb-4">
+        <div class="flex items-center gap-3 mb-2.5">
+          <div id="edit-avatar-preview" class="w-14 h-14 rounded-2xl bg-zinc-900 border border-zinc-700 flex items-center justify-center text-lg font-bold text-white overflow-hidden shrink-0">
+            P
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <div class="flex items-center gap-2">
+              <label class="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs text-zinc-200 cursor-pointer">
+                画像を変更
+                <input type="file" accept="image/*" onchange="handleAvatarUpload(event, 'edit')" class="hidden">
+              </label>
+              <button id="edit-clear-avatar-btn" onclick="clearCustomAvatar('edit')" class="hidden px-2 py-1.5 rounded-lg bg-zinc-900 hover:bg-red-950/60 border border-zinc-800 text-xs text-zinc-400 hover:text-red-400">
+                解除
+              </button>
+            </div>
+            <span class="text-[11px] text-zinc-500">プリセットアバターも選択可能</span>
+          </div>
+        </div>
+        <!-- プリセットアバター選択グリッド -->
+        <div id="edit-avatar-presets" class="grid grid-cols-6 gap-2 p-2.5 rounded-xl bg-zinc-950/80 border border-zinc-800/80"></div>
+      </div>
+
+      <div class="mb-5">
+        <label class="block text-xs text-zinc-400 mb-1.5">ニックネーム</label>
+        <input id="edit-nickname" type="text" maxlength="20" oninput="updateAvatarPreview('edit')" class="input-dark w-full px-3 py-2 rounded-xl text-sm">
+      </div>
+
+      <button onclick="saveProfileChanges()" class="btn-primary w-full py-2.5 rounded-xl text-xs font-semibold">
+        変更を保存
+      </button>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- アプリケーションロジック (GitHub Pages P2Pリレー & クラウド自動切替) -->
+  <!-- ========================================== -->
+  <!-- アプリケーションロジック (GitHub Pages 高速WebSocketリレー & P2P対応) -->
+  <!-- ========================================== -->
+  <!-- アプリケーションロジック (PIPO Server: https://ws-ceo.github.io/pipo-server/ 連携対応) -->
+  <!-- ========================================== -->
+  <iframe id="pipo-server-bridge" src="https://ws-ceo.github.io/pipo-server/" class="hidden" aria-hidden="true"></iframe>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, getDoc, setDoc, addDoc, deleteDoc, onSnapshot, collection } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    // ==========================================
+    // 1. PIPO専用サーバー設定 (https://ws-ceo.github.io/pipo-server/)
+    // ==========================================
+    const PIPO_SERVER_URL = 'https://ws-ceo.github.io/pipo-server/';
+    const PIPO_SERVER_ORIGIN = 'https://ws-ceo.github.io';
+    const NETWORK_NAMESPACE = 'ws-ceo-pipo-server-v1';
+
+    const MQTT_BROKERS = [
+      'wss://broker.emqx.io:8084/mqtt',
+      'wss://broker.hivemq.com:8884/mqtt'
+    ];
+    const GUN_RELAY_PEERS = [
+      'https://gun-manhattan.herokuapp.com/gun',
+      'https://peer.wallie.io/gun',
+      'https://gundb-relay-mlccl.ondigitalocean.app/gun'
+    ];
+
+    let pipoBridgeFrame = null;
+    let pipoBridgeReady = false;
+    let mqttClient = null;
+    let mqttConnected = false;
+    let subscribedMqttRoomTopic = null;
+
+    let gun = null;
+    let useFirebase = false;
+    let db = null;
+    let auth = null;
+    let currentUser = null;
+    const appId = typeof __app_id !== 'undefined' ? __app_id : NETWORK_NAMESPACE;
+
+    // ==========================================
+    // 2. 定数・状態管理
+    // ==========================================
+    const AVATAR_PRESETS = [
+      { id: 'blue-init', type: 'initial', bg: 'linear-gradient(135deg, #2563eb, #1e40af)', label: 'BLUE' },
+      { id: 'emerald-init', type: 'initial', bg: 'linear-gradient(135deg, #059669, #065f46)', label: 'EMERALD' },
+      { id: 'purple-init', type: 'initial', bg: 'linear-gradient(135deg, #7c3aed, #4c1d95)', label: 'PURPLE' },
+      { id: 'rose-init', type: 'initial', bg: 'linear-gradient(135deg, #e11d48, #881337)', label: 'ROSE' },
+      { id: 'amber-init', type: 'initial', bg: 'linear-gradient(135deg, #d97706, #78350f)', label: 'AMBER' },
+      { id: 'slate-init', type: 'initial', bg: 'linear-gradient(135deg, #475569, #1e293b)', label: 'SLATE' },
+      { id: 'hex', type: 'svg', bg: '#111827', svg: '<svg viewBox="0 0 24 24" class="w-6 h-6 text-blue-400" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2"/></svg>' },
+      { id: 'bolt', type: 'svg', bg: '#111827', svg: '<svg viewBox="0 0 24 24" class="w-6 h-6 text-amber-400" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' },
+      { id: 'shield', type: 'svg', bg: '#111827', svg: '<svg viewBox="0 0 24 24" class="w-6 h-6 text-emerald-400" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>' },
+      { id: 'orbit', type: 'svg', bg: '#111827', svg: '<svg viewBox="0 0 24 24" class="w-6 h-6 text-purple-400" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(30 12 12)"/></svg>' },
+      { id: 'terminal', type: 'svg', bg: '#111827', svg: '<svg viewBox="0 0 24 24" class="w-6 h-6 text-cyan-400" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>' },
+      { id: 'diamond', type: 'svg', bg: '#111827', svg: '<svg viewBox="0 0 24 24" class="w-6 h-6 text-rose-400" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 22 12 12 22 2 12 12 2"/></svg>' }
+    ];
+
+    const QUICK_TAGS = [
+      '了解', 'OK', 'ありがとう', 'なるほど',
+      '今いける', 'ちょっと待って', 'お疲れ様', 'またね'
+    ];
+
+    const NG_WORDS = [
+      '死ね', 'しね', 'シネ', '氏ね', '4ね',
+      '殺す', 'ころす', 'コロス',
+      '消えろ', 'きえろ', 'キエロ',
+      'バカ', 'ばか', '馬鹿',
+      'アホ', 'あほ', '阿呆',
+      'クズ', 'くず', 'ゴミ', 'ごみ',
+      'キモい', 'きもい', 'キモイ'
+    ];
+
+    function generatePersonalId() {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      const part = () => Array.from({ length: 4 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+      return `PP-${part()}-${part()}`;
+    }
+
+    let myProfile = {
+      personalId: generatePersonalId(),
+      nickname: '',
+      avatarPreset: 'blue-init',
+      customAvatar: null
+    };
+
+    let draftProfile = {
+      avatarPreset: 'blue-init',
+      customAvatar: null
+    };
+
+    let currentRoom = '';
+    let peers = {};
+    let renderedMessageIds = new Set();
+    let friends = [];
+    let dmThreads = {};
+    let activeDmTargetId = null;
+    let heartbeatTimer = null;
+    let cleanupTimer = null;
+    let unsubRoomMsgs = null;
+    let unsubRoomPeers = null;
+
+    // ==========================================
+    // 3. NGワード判定・サニタイズ
+    // ==========================================
+    function normalizeForFilter(text) {
+      if (!text) return '';
+      return text
+        .toLowerCase()
+        .replace(/[\s・．.、,。!！?？\-_~～ー/\\|@#＄$%^&*()（）「」『』【】]/g, '')
+        .replace(/[ァ-ン]/g, s => String.fromCharCode(s.charCodeAt(0) - 0x60));
+    }
+
+    function containsNgWord(text) {
+      const normalized = normalizeForFilter(text);
+      if (!normalized) return false;
+      return NG_WORDS.some(word => normalized.includes(normalizeForFilter(word)));
+    }
+
+    function maskNgWord(text) {
+      if (!text) return '';
+      return containsNgWord(text) ? '***' : text;
+    }
+
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    // ==========================================
+    // 4. トースト＆クリップボード
+    // ==========================================
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toast-container');
+      if (!container) return;
+      const el = document.createElement('div');
+      const borderStyle = type === 'error'
+        ? 'border-red-500/50 bg-red-950/90 text-red-200'
+        : type === 'success'
+        ? 'border-emerald-500/50 bg-emerald-950/90 text-emerald-200'
+        : 'border-blue-500/40 bg-zinc-900/95 text-zinc-100';
+      el.className = `px-3.5 py-2.5 rounded-xl border text-xs font-medium shadow-xl backdrop-blur-md animate-pop-in ${borderStyle}`;
+      el.textContent = message;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transition = 'opacity 0.25s ease';
+        setTimeout(() => el.remove(), 260);
+      }, 2800);
+    }
+
+    function copyTextFallback(text, successMsg) {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        showToast(successMsg, 'success');
+      } catch (e) {
+        showToast('コピーに失敗しました', 'error');
+      }
+      document.body.removeChild(textarea);
+    }
+
+    function copyPersonalId() {
+      copyTextFallback(myProfile.personalId, `個人用ID (${myProfile.personalId}) をコピーしました`);
+    }
+
+    function copyInviteLink() {
+      const url = `${window.location.origin}${window.location.pathname}`;
+      const text = `pipo ルーム招待\nURL: ${url}\nルームコード: ${currentRoom}`;
+      copyTextFallback(text, '招待URLとルームコードをコピーしました');
+    }
+
+    function generateRandomRoom() {
+      const code = Math.floor(1000 + Math.random() * 9000);
+      const input = document.getElementById('setup-room');
+      if (input) input.value = `PIPO-${code}`;
+    }
+
+    // ==========================================
+    // 5. ネットワークエンジン初期化 (PIPO Server + MQTT + Gun + Firebase)
+    // ==========================================
+    async function initNetworkEngine() {
+      const statusDot = document.getElementById('cloud-status-dot');
+      const modeLabel = document.getElementById('relay-mode-label');
+
+      // 0. PIPO Server (https://ws-ceo.github.io/pipo-server/) ブリッジ接続
+      initPipoServerBridge();
+
+      // 1. Gun.js P2Pリレー初期化
+      if (typeof Gun !== 'undefined') {
+        try {
+          gun = Gun({ peers: GUN_RELAY_PEERS, localStorage: false });
+        } catch (e) {}
+      }
+
+      // 2. Firebase 環境があれば自動連携
+      try {
+        if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+          const cfg = JSON.parse(__firebase_config);
+          const app = initializeApp(cfg);
+          auth = getAuth(app);
+          db = getFirestore(app);
+          if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+            await signInWithCustomToken(auth, __initial_auth_token);
+          } else {
+            await signInAnonymously(auth);
+          }
+          currentUser = auth.currentUser;
+          useFirebase = true;
+        }
+      } catch (e) {
+        useFirebase = false;
+      }
+
+      // 3. 高速リアルタイム通信用 MQTT over WebSocket 接続（PIPO Server共通チャンネル）
+      connectMqttRelay();
+
+      updateAllPersonalIdDisplays();
+      renderAvatarPresetGrid('setup');
+      updateAvatarPreview('setup');
+      renderStampDrawer();
+      updateDmUnreadBadges();
+    }
+
+    function initPipoServerBridge() {
+      pipoBridgeFrame = document.getElementById('pipo-server-bridge');
+      const modeLabel = document.getElementById('relay-mode-label');
+      const statusDot = document.getElementById('cloud-status-dot');
+
+      if (pipoBridgeFrame) {
+        pipoBridgeFrame.addEventListener('load', () => {
+          pipoBridgeReady = true;
+          sendToPipoServerBridge({
+            type: 'pipo:handshake',
+            serverUrl: PIPO_SERVER_URL,
+            namespace: NETWORK_NAMESPACE,
+            personalId: myProfile.personalId
+          });
+          if (modeLabel) modeLabel.textContent = 'PIPO SERVER CONNECTED';
+          if (statusDot) {
+            statusDot.classList.remove('bg-amber-500', 'bg-red-500');
+            statusDot.classList.add('bg-emerald-500');
+          }
+        });
+      }
+
+      window.addEventListener('message', (event) => {
+        if (event.origin !== PIPO_SERVER_ORIGIN) return;
+        const msg = event.data;
+        if (!msg || typeof msg !== 'object') return;
+
+        if (msg.type === 'pipo:relay' && msg.topic && msg.packet) {
+          handleMqttPacket(msg.topic, msg.packet);
+        } else if (msg.type === 'pipo:ready') {
+          pipoBridgeReady = true;
+          if (modeLabel) modeLabel.textContent = 'PIPO SERVER ONLINE';
+          if (statusDot) {
+            statusDot.classList.remove('bg-amber-500', 'bg-red-500');
+            statusDot.classList.add('bg-emerald-500');
+          }
+        }
+      });
+    }
+
+    function sendToPipoServerBridge(payload) {
+      if (!pipoBridgeFrame || !pipoBridgeFrame.contentWindow) return;
+      try {
+        pipoBridgeFrame.contentWindow.postMessage(payload, PIPO_SERVER_ORIGIN);
+      } catch (e) {}
+    }
+
+    function connectMqttRelay(brokerIndex = 0) {
+      if (typeof mqtt === 'undefined' || brokerIndex >= MQTT_BROKERS.length) return;
+      const modeLabel = document.getElementById('relay-mode-label');
+      const statusDot = document.getElementById('cloud-status-dot');
+      const brokerUrl = MQTT_BROKERS[brokerIndex];
+
+      try {
+        const client = mqtt.connect(brokerUrl, {
+          clientId: `pipo_${myProfile.personalId}_${Math.random().toString(16).slice(2, 8)}`,
+          clean: true,
+          connectTimeout: 5000,
+          reconnectPeriod: 3000
+        });
+
+        client.on('connect', () => {
+          mqttClient = client;
+          mqttConnected = true;
+          if (modeLabel) modeLabel.textContent = 'PIPO SERVER CONNECTED';
+          if (statusDot) {
+            statusDot.classList.remove('bg-amber-500', 'bg-red-500');
+            statusDot.classList.add('bg-emerald-500');
+          }
+          if (myProfile.personalId) {
+            client.subscribe(`${NETWORK_NAMESPACE}/dm/${myProfile.personalId}`);
+          }
+          if (currentRoom) {
+            subscribeMqttRoom(currentRoom);
+            broadcastPresence();
+          }
+        });
+
+        client.on('message', (topic, messageBuffer) => {
+          try {
+            const packet = JSON.parse(messageBuffer.toString());
+            handleMqttPacket(topic, packet);
+          } catch (e) {}
+        });
+
+        client.on('error', () => {
+          if (!mqttConnected && brokerIndex + 1 < MQTT_BROKERS.length) {
+            client.end(true);
+            connectMqttRelay(brokerIndex + 1);
+          }
+        });
+      } catch (e) {
+        if (brokerIndex + 1 < MQTT_BROKERS.length) {
+          connectMqttRelay(brokerIndex + 1);
+        }
+      }
+    }
+
+    function subscribeMqttRoom(roomCode) {
+      if (!mqttClient || !mqttConnected || !roomCode) return;
+      const newTopic = `${NETWORK_NAMESPACE}/room/${encodeURIComponent(roomCode)}`;
+      if (subscribedMqttRoomTopic && subscribedMqttRoomTopic !== newTopic) {
+        mqttClient.unsubscribe(subscribedMqttRoomTopic);
+      }
+      subscribedMqttRoomTopic = newTopic;
+      mqttClient.subscribe(newTopic);
+    }
+
+    function publishMqtt(topic, payloadObj) {
+      sendToPipoServerBridge({
+        type: 'pipo:relay',
+        serverUrl: PIPO_SERVER_URL,
+        namespace: NETWORK_NAMESPACE,
+        topic,
+        packet: payloadObj
+      });
+
+      if (!mqttClient || !mqttConnected) return;
+      try {
+        mqttClient.publish(topic, JSON.stringify(payloadObj), { qos: 0 });
+      } catch (e) {}
+    }
+
+    function handleMqttPacket(topic, packet) {
+      if (!packet || !packet.kind) return;
+
+      // DM受信
+      if (topic === `${NETWORK_NAMESPACE}/dm/${myProfile.personalId}` && packet.kind === 'dm') {
+        if (packet.senderId === myProfile.personalId) return;
+        receiveIncomingDm(packet);
+        return;
+      }
+
+      // ルーム関連パケット
+      if (!currentRoom) return;
+      const expectedRoomTopic = `${NETWORK_NAMESPACE}/room/${encodeURIComponent(currentRoom)}`;
+      if (topic !== expectedRoomTopic) return;
+
+      if (packet.kind === 'presence') {
+        if (packet.personalId === myProfile.personalId) return;
+        peers[packet.personalId] = {
+          personalId: packet.personalId,
+          nickname: packet.nickname || 'Unknown',
+          avatarPreset: packet.avatarPreset || 'blue-init',
+          customAvatar: packet.customAvatar || null,
+          typing: packet.typing || '',
+          lastSeen: Date.now()
+        };
+        updateMembersUI();
+        renderLiveTypingArea();
+      } else if (packet.kind === 'leave') {
+        if (packet.personalId && peers[packet.personalId]) {
+          delete peers[packet.personalId];
+          updateMembersUI();
+          renderLiveTypingArea();
+        }
+      } else if (packet.kind === 'message') {
+        if (packet.id && !renderedMessageIds.has(packet.id)) {
+          renderedMessageIds.add(packet.id);
+          appendMessageBubble(packet);
+        }
+      }
+    }
+
+    // ==========================================
+    // 6. アバター管理 (画像アップロード & プリセット)
+    // ==========================================
+    function renderAvatarInnerHtml(profileObj, fallbackName = 'P') {
+      if (profileObj && profileObj.customAvatar) {
+        return `<img src="${profileObj.customAvatar}" alt="avatar" class="w-full h-full object-cover">`;
+      }
+      const presetId = (profileObj && profileObj.avatarPreset) || 'blue-init';
+      const preset = AVATAR_PRESETS.find(p => p.id === presetId) || AVATAR_PRESETS[0];
+      if (preset.type === 'svg') {
+        return `<div class="w-full h-full flex items-center justify-center" style="background:${preset.bg}">${preset.svg}</div>`;
+      }
+      const nameStr = (profileObj && profileObj.nickname) || fallbackName || 'P';
+      const initial = escapeHtml(nameStr.trim().charAt(0).toUpperCase() || 'P');
+      return `<div class="w-full h-full flex items-center justify-center font-bold text-white" style="background:${preset.bg}">${initial}</div>`;
+    }
+
+    function renderAvatarPresetGrid(mode) {
+      const container = document.getElementById(`${mode}-avatar-presets`);
+      if (!container) return;
+      const currentSelected = mode === 'setup' ? myProfile.avatarPreset : draftProfile.avatarPreset;
+      const sampleName = (document.getElementById(`${mode}-nickname`)?.value || myProfile.nickname || 'P').trim();
+      const initial = escapeHtml(sampleName.charAt(0).toUpperCase() || 'P');
+
+      container.innerHTML = AVATAR_PRESETS.map(preset => {
+        const isSelected = currentSelected === preset.id && !(mode === 'setup' ? myProfile.customAvatar : draftProfile.customAvatar);
+        const ringClass = isSelected ? 'ring-2 ring-blue-500 border-blue-400' : 'border-zinc-800 hover:border-zinc-600';
+        const inner = preset.type === 'svg'
+          ? preset.svg
+          : `<span class="text-xs font-bold text-white">${initial}</span>`;
+        return `
+          <button type="button" onclick="selectPresetAvatar('${mode}', '${preset.id}')"
+            class="h-9 rounded-lg border ${ringClass} flex items-center justify-center overflow-hidden transition"
+            style="background:${preset.bg}" title="${preset.label || preset.id}">
+            ${inner}
+          </button>
+        `;
+      }).join('');
+    }
+
+    function selectPresetAvatar(mode, presetId) {
+      if (mode === 'setup') {
+        myProfile.avatarPreset = presetId;
+        myProfile.customAvatar = null;
+      } else {
+        draftProfile.avatarPreset = presetId;
+        draftProfile.customAvatar = null;
+      }
+      renderAvatarPresetGrid(mode);
+      updateAvatarPreview(mode);
+    }
+
+    function updateAvatarPreview(mode) {
+      const previewEl = document.getElementById(`${mode}-avatar-preview`);
+      const clearBtn = document.getElementById(`${mode}-clear-avatar-btn`);
+      const nickInput = document.getElementById(`${mode}-nickname`);
+      const nickVal = nickInput ? nickInput.value : myProfile.nickname;
+
+      const targetObj = mode === 'setup'
+        ? { ...myProfile, nickname: nickVal }
+        : { ...draftProfile, nickname: nickVal };
+
+      if (previewEl) {
+        previewEl.innerHTML = renderAvatarInnerHtml(targetObj, nickVal || 'P');
+      }
+      if (clearBtn) {
+        if (targetObj.customAvatar) clearBtn.classList.remove('hidden');
+        else clearBtn.classList.add('hidden');
+      }
+      renderAvatarPresetGrid(mode);
+    }
+
+    function handleAvatarUpload(event, mode) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          const size = 128;
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          const minSide = Math.min(img.width, img.height);
+          const sx = (img.width - minSide) / 2;
+          const sy = (img.height - minSide) / 2;
+          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+
+          if (mode === 'setup') {
+            myProfile.customAvatar = dataUrl;
+          } else {
+            draftProfile.customAvatar = dataUrl;
+          }
+          updateAvatarPreview(mode);
+          showToast('アイコン画像を読み込みました', 'success');
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function clearCustomAvatar(mode) {
+      if (mode === 'setup') {
+        myProfile.customAvatar = null;
+      } else {
+        draftProfile.customAvatar = null;
+      }
+      updateAvatarPreview(mode);
+    }
+
+    function updateAllPersonalIdDisplays() {
+      ['setup-personal-id', 'bar-personal-id', 'modal-personal-id', 'edit-personal-id'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = myProfile.personalId;
+      });
+    }
+
+    // ==========================================
+    // 7. ルーム入室・退出・プレゼンス同期
+    // ==========================================
+    function joinRoom() {
+      const nickInput = document.getElementById('setup-nickname');
+      const roomInput = document.getElementById('setup-room');
+      const nickname = (nickInput?.value || '').trim();
+      const roomCode = (roomInput?.value || '').trim().toUpperCase();
+
+      if (!nickname) {
+        showToast('ニックネームを入力してください', 'error');
+        return;
+      }
+      if (containsNgWord(nickname)) {
+        showToast('不適切な表現が含まれているため使用できません', 'error');
+        return;
+      }
+      if (!roomCode) {
+        showToast('ルームコードを入力してください', 'error');
+        return;
+      }
+
+      myProfile.nickname = nickname;
+      currentRoom = roomCode;
+      peers = {};
+      renderedMessageIds.clear();
+
+      document.getElementById('setup-screen').classList.add('hidden');
+      document.getElementById('chat-screen').classList.remove('hidden');
+      document.getElementById('header-room-name').textContent = currentRoom;
+      updateHeaderProfileBtn();
+
+      const msgContainer = document.getElementById('messages-container');
+      msgContainer.innerHTML = `
+        <div id="solo-empty-banner" class="my-6 p-4 rounded-xl bg-zinc-950/70 border border-zinc-800/80 text-center max-w-sm mx-auto">
+          <div class="text-xs font-semibold text-zinc-300 mb-1">現在ルームにはあなただけが接続しています</div>
+          <div class="text-[11px] text-zinc-500 mb-3">URLとルームコード (${escapeHtml(currentRoom)}) を共有すると会話できます</div>
+          <button onclick="copyInviteLink()" class="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs text-blue-400 font-mono transition">
+            招待URL＆ルームコードをコピー
+          </button>
+        </div>
+      `;
+
+      subscribeRoomChannels(currentRoom);
+      broadcastPresence();
+
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
+      heartbeatTimer = setInterval(() => {
+        broadcastPresence();
+      }, 4000);
+
+      if (cleanupTimer) clearInterval(cleanupTimer);
+      cleanupTimer = setInterval(() => {
+        const now = Date.now();
+        let changed = false;
+        Object.keys(peers).forEach(pid => {
+          if (now - peers[pid].lastSeen > 12000) {
+            delete peers[pid];
+            changed = true;
+          }
+        });
+        if (changed) {
+          updateMembersUI();
+          renderLiveTypingArea();
+        }
+      }, 3000);
+
+      showToast(`ルーム「${currentRoom}」に接続しました`, 'success');
+    }
+
+    function leaveRoom() {
+      if (currentRoom) {
+        publishMqtt(`${NETWORK_NAMESPACE}/room/${encodeURIComponent(currentRoom)}`, {
+          kind: 'leave',
+          personalId: myProfile.personalId
+        });
+      }
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
+      if (cleanupTimer) clearInterval(cleanupTimer);
+      if (unsubRoomMsgs) { unsubRoomMsgs(); unsubRoomMsgs = null; }
+      if (unsubRoomPeers) { unsubRoomPeers(); unsubRoomPeers = null; }
+
+      currentRoom = '';
+      peers = {};
+      document.getElementById('chat-screen').classList.add('hidden');
+      document.getElementById('setup-screen').classList.remove('hidden');
+    }
+
+    function subscribeRoomChannels(roomCode) {
+      // 1. MQTT & PIPO Server Bridge
+      subscribeMqttRoom(roomCode);
+
+      // 2. Gun.js P2P フォールバック購読
+      if (gun) {
+        const roomNode = gun.get(`${NETWORK_NAMESPACE}_room_${roomCode}`);
+        roomNode.get('messages').map().on((data, key) => {
+          if (!data || !data.id || renderedMessageIds.has(data.id)) return;
+          if (Date.now() - (data.timestamp || 0) > 3600000) return;
+          renderedMessageIds.add(data.id);
+          appendMessageBubble(data);
+        });
+        roomNode.get('peers').map().on((data, key) => {
+          if (!data || !data.personalId || data.personalId === myProfile.personalId) return;
+          if (Date.now() - (data.lastSeen || 0) > 12000) return;
+          peers[data.personalId] = data;
+          updateMembersUI();
+          renderLiveTypingArea();
+        });
+      }
+
+      // 3. Firebase Firestore (有効時)
+      if (useFirebase && db && currentUser) {
+        if (unsubRoomMsgs) unsubRoomMsgs();
+        const msgsCol = collection(db, 'artifacts', appId, 'public', 'data', `room_${roomCode}_messages`);
+        unsubRoomMsgs = onSnapshot(msgsCol, (snapshot) => {
+          const items = [];
+          snapshot.forEach(d => items.push({ id: d.id, ...d.data() }));
+          items.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+          items.forEach(item => {
+            if (!renderedMessageIds.has(item.id)) {
+              renderedMessageIds.add(item.id);
+              appendMessageBubble(item);
+            }
+          });
+        });
+      }
+    }
+
+    function broadcastPresence() {
+      if (!currentRoom) return;
+      const liveEnabled = document.getElementById('toggle-live-typing')?.checked;
+      const rawInput = document.getElementById('chat-input')?.value || '';
+      const typingText = liveEnabled ? maskNgWord(rawInput.trim()) : '';
+
+      const payload = {
+        kind: 'presence',
+        personalId: myProfile.personalId,
+        nickname: myProfile.nickname,
+        avatarPreset: myProfile.avatarPreset,
+        customAvatar: myProfile.customAvatar,
+        typing: typingText,
+        lastSeen: Date.now()
+      };
+
+      publishMqtt(`${NETWORK_NAMESPACE}/room/${encodeURIComponent(currentRoom)}`, payload);
+
+      if (gun) {
+        try {
+          gun.get(`${NETWORK_NAMESPACE}_room_${currentRoom}`)
+            .get('peers')
+            .get(myProfile.personalId)
+            .put(payload);
+        } catch (e) {}
+      }
+    }
+
+    let typingDebounce = null;
+    function handleTypingInput() {
+      if (typingDebounce) clearTimeout(typingDebounce);
+      typingDebounce = setTimeout(() => {
+        broadcastPresence();
+      }, 150);
+    }
+
+    function renderLiveTypingArea() {
+      const area = document.getElementById('live-typing-area');
+      if (!area) return;
+      const typingPeers = Object.values(peers).filter(p => p.typing && p.typing.length > 0);
+      if (typingPeers.length === 0) {
+        area.innerHTML = '';
+        return;
+      }
+      area.innerHTML = typingPeers.map(p => `
+        <div class="flex items-center gap-2 text-[11px] text-zinc-400 animate-pop-in">
+          <span class="font-mono text-blue-400 font-semibold">${escapeHtml(p.nickname)}</span>
+          <span class="text-zinc-600">入力中:</span>
+          <span class="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 truncate max-w-xs">${escapeHtml(p.typing)}</span>
+        </div>
+      `).join('');
+    }
+
+    // ==========================================
+    // 8. メッセージ送受信 & クイックタグ
+    // ==========================================
+    function sendMessage(overrideText = null) {
+      if (!currentRoom) return;
+      const input = document.getElementById('chat-input');
+      const text = overrideText !== null ? overrideText : (input?.value || '').trim();
+      if (!text) return;
+
+      if (containsNgWord(text)) {
+        showToast('不適切なワードが含まれているため送信できません', 'error');
+        return;
+      }
+
+      const isEphemeral = Boolean(document.getElementById('toggle-ephemeral')?.checked);
+      const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+      const packet = {
+        kind: 'message',
+        id: msgId,
+        room: currentRoom,
+        senderId: myProfile.personalId,
+        nickname: myProfile.nickname,
+        avatarPreset: myProfile.avatarPreset,
+        customAvatar: myProfile.customAvatar,
+        text,
+        ephemeral: isEphemeral,
+        timestamp: Date.now()
+      };
+
+      renderedMessageIds.add(msgId);
+      appendMessageBubble(packet);
+
+      publishMqtt(`${NETWORK_NAMESPACE}/room/${encodeURIComponent(currentRoom)}`, packet);
+
+      if (gun) {
+        try {
+          gun.get(`${NETWORK_NAMESPACE}_room_${currentRoom}`)
+            .get('messages')
+            .get(msgId)
+            .put(packet);
+        } catch (e) {}
+      }
+
+      if (useFirebase && db && currentUser) {
+        const msgsCol = collection(db, 'artifacts', appId, 'public', 'data', `room_${currentRoom}_messages`);
+        addDoc(msgsCol, packet).catch(() => {});
+      }
+
+      if (overrideText === null && input) {
+        input.value = '';
+      }
+      broadcastPresence();
+    }
+
+    function appendMessageBubble(msg) {
+      const container = document.getElementById('messages-container');
+      if (!container) return;
+
+      const soloBanner = document.getElementById('solo-empty-banner');
+      if (soloBanner && msg.senderId !== myProfile.personalId) {
+        soloBanner.remove();
+      }
+
+      const isMe = msg.senderId === myProfile.personalId;
+      const timeStr = new Date(msg.timestamp || Date.now()).toLocaleTimeString('ja-JP', {
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+
+      const wrapper = document.createElement('div');
+      wrapper.className = `flex items-end gap-2.5 animate-pop-in ${isMe ? 'justify-end' : 'justify-start'} ${msg.ephemeral ? 'ephemeral-vanishing' : ''}`;
+
+      const avatarHtml = `
+        <div class="w-8 h-8 rounded-xl border border-zinc-700/80 overflow-hidden shrink-0">
+          ${renderAvatarInnerHtml(msg, msg.nickname)}
+        </div>
+      `;
+
+      const ephemeralBadge = msg.ephemeral
+        ? `<span class="ml-1.5 text-[9px] font-mono text-amber-400">[15s]</span>`
+        : '';
+
+      if (isMe) {
+        wrapper.innerHTML = `
+          <div class="flex flex-col items-end max-w-[78%]">
+            <div class="flex items-center gap-1.5 mb-1">
+              <span class="text-[10px] font-mono text-zinc-500">${timeStr}${ephemeralBadge}</span>
+            </div>
+            <div class="bubble-me px-3.5 py-2.5 text-sm leading-relaxed break-words">
+              ${escapeHtml(msg.text)}
+            </div>
+          </div>
+          ${avatarHtml}
+        `;
+      } else {
+        wrapper.innerHTML = `
+          ${avatarHtml}
+          <div class="flex flex-col items-start max-w-[78%]">
+            <div class="flex items-center gap-2 mb-1">
+              <span class="text-xs font-semibold text-zinc-300">${escapeHtml(msg.nickname)}</span>
+              <span class="text-[10px] font-mono text-zinc-500">${timeStr}${ephemeralBadge}</span>
+            </div>
+            <div class="bubble-other px-3.5 py-2.5 text-sm leading-relaxed break-words">
+              ${escapeHtml(msg.text)}
+            </div>
+          </div>
+        `;
+      }
+
+      container.appendChild(wrapper);
+      container.scrollTop = container.scrollHeight;
+
+      if (msg.ephemeral) {
+        setTimeout(() => {
+          wrapper.remove();
+        }, 15000);
+      }
+    }
+
+    function renderStampDrawer() {
+      const drawer = document.getElementById('stamp-drawer');
+      if (!drawer) return;
+      const tags = typeof QUICK_TAGS !== 'undefined' ? QUICK_TAGS : ['了解', 'OK', 'ありがとう', 'お疲れ様'];
+      drawer.innerHTML = tags.map(tag => `
+        <button type="button" onclick="sendMessage('${escapeHtml(tag)}'); toggleStampDrawer();"
+          class="px-2 py-1.5 rounded-lg bg-zinc-900 hover:bg-blue-600/20 border border-zinc-800 hover:border-blue-500/40 text-xs text-zinc-300 hover:text-blue-300 transition truncate">
+          ${escapeHtml(tag)}
+        </button>
+      `).join('');
+    }
+
+    function toggleStampDrawer() {
+      const drawer = document.getElementById('stamp-drawer');
+      if (!drawer) return;
+      drawer.classList.toggle('hidden');
+    }
+
+    // ==========================================
+    // 9. 参加者一覧・フレンド管理
+    // ==========================================
+    function updateMembersUI() {
+      const peerList = Object.values(peers);
+      const totalCount = 1 + peerList.length;
+      const countEl = document.getElementById('header-member-count');
+      if (countEl) countEl.textContent = `${totalCount} ONLINE`;
+
+      const soloBanner = document.getElementById('solo-empty-banner');
+      if (soloBanner && peerList.length > 0) {
+        soloBanner.remove();
+      }
+
+      const listEl = document.getElementById('members-list');
+      if (!listEl) return;
+
+      const allMembers = [
+        { ...myProfile, isMe: true },
+        ...peerList.map(p => ({ ...p, isMe: false }))
+      ];
+
+      listEl.innerHTML = allMembers.map(m => `
+        <div class="p-2.5 rounded-xl bg-zinc-950/90 border border-zinc-800/90 flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-9 h-9 rounded-xl border border-zinc-700 overflow-hidden shrink-0">
+              ${renderAvatarInnerHtml(m, m.nickname)}
+            </div>
+            <div class="min-w-0">
+              <div class="text-xs font-semibold text-white truncate">
+                ${escapeHtml(m.nickname)} ${m.isMe ? '<span class="text-[10px] font-mono text-blue-400">(YOU)</span>' : ''}
+              </div>
+              <div class="text-[10px] font-mono text-zinc-500">${escapeHtml(m.personalId)}</div>
+            </div>
+          </div>
+          ${m.isMe ? '' : `
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button onclick="quickAddFriend('${escapeHtml(m.personalId)}', '${escapeHtml(m.nickname)}')" class="px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] text-zinc-300">
+                +フレンド
+              </button>
+              <button onclick="toggleMembersDrawer(); openDmWith('${escapeHtml(m.personalId)}', '${escapeHtml(m.nickname)}')" class="px-2 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/40 border border-blue-500/40 text-[11px] text-blue-300 font-semibold">
+                DM
+              </button>
+            </div>
+          `}
+        </div>
+      `).join('');
+    }
+
+    function toggleMembersDrawer() {
+      const modal = document.getElementById('members-modal');
+      if (!modal) return;
+      updateMembersUI();
+      modal.classList.toggle('hidden');
+    }
+
+    function openFriendsModal() {
+      updateAllPersonalIdDisplays();
+      renderFriendsList();
+      document.getElementById('friends-modal')?.classList.remove('hidden');
+    }
+
+    function closeFriendsModal() {
+      document.getElementById('friends-modal')?.classList.add('hidden');
+    }
+
+    function addFriendByInput() {
+      const idInput = document.getElementById('friend-id-input');
+      const memoInput = document.getElementById('friend-memo-input');
+      const targetId = (idInput?.value || '').trim().toUpperCase();
+      const memo = (memoInput?.value || '').trim();
+
+      if (!targetId) {
+        showToast('個人用IDを入力してください', 'error');
+        return;
+      }
+      if (targetId === myProfile.personalId) {
+        showToast('自分自身のIDは追加できません', 'error');
+        return;
+      }
+      quickAddFriend(targetId, memo || targetId);
+      if (idInput) idInput.value = '';
+      if (memoInput) memoInput.value = '';
+    }
+
+    function quickAddFriend(targetId, name) {
+      if (friends.some(f => f.personalId === targetId)) {
+        showToast('すでにフレンド登録されています', 'info');
+        return;
+      }
+      friends.push({ personalId: targetId, nickname: name || targetId });
+      renderFriendsList();
+      showToast(`${name || targetId} をフレンドに追加しました`, 'success');
+    }
+
+    function removeFriend(targetId) {
+      friends = friends.filter(f => f.personalId !== targetId);
+      renderFriendsList();
+    }
+
+    function renderFriendsList() {
+      const listEl = document.getElementById('friends-list');
+      if (!listEl) return;
+      if (friends.length === 0) {
+        listEl.innerHTML = `<div class="py-6 text-center text-xs text-zinc-500">フレンドはまだ登録されていません</div>`;
+        return;
+      }
+      listEl.innerHTML = friends.map(f => `
+        <div class="p-2.5 rounded-xl bg-zinc-950/90 border border-zinc-800 flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="text-xs font-semibold text-zinc-200 truncate">${escapeHtml(f.nickname)}</div>
+            <div class="text-[10px] font-mono text-zinc-500">${escapeHtml(f.personalId)}</div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button onclick="closeFriendsModal(); openDmWith('${escapeHtml(f.personalId)}', '${escapeHtml(f.nickname)}')" class="px-2.5 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/40 border border-blue-500/40 text-[11px] text-blue-300 font-semibold">
+              DMを送る
+            </button>
+            <button onclick="removeFriend('${escapeHtml(f.personalId)}')" class="px-2 py-1 rounded-lg bg-zinc-900 hover:bg-red-950/60 border border-zinc-800 text-[11px] text-zinc-400 hover:text-red-400">
+              削除
+            </button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    // ==========================================
+    // 10. ダイレクトメッセージ (DM) 機能
+    // ==========================================
+    function openDmModal() {
+      renderDmThreadList();
+      if (activeDmTargetId) {
+        selectDmThread(activeDmTargetId);
+      }
+      document.getElementById('dm-modal')?.classList.remove('hidden');
+    }
+
+    function closeDmModal() {
+      document.getElementById('dm-modal')?.classList.add('hidden');
+    }
+
+    function openDmWith(targetId, targetName = '') {
+      const cleanId = targetId.trim().toUpperCase();
+      if (!cleanId) return;
+      if (!dmThreads[cleanId]) {
+        dmThreads[cleanId] = {
+          targetId: cleanId,
+          targetName: targetName || cleanId,
+          messages: [],
+          unread: 0
+        };
+      } else if (targetName && dmThreads[cleanId].targetName === cleanId) {
+        dmThreads[cleanId].targetName = targetName;
+      }
+      openDmModal();
+      selectDmThread(cleanId);
+    }
+
+    function startDmByInput() {
+      const input = document.getElementById('dm-new-target-id');
+      const targetId = (input?.value || '').trim().toUpperCase();
+      if (!targetId) {
+        showToast('相手の個人用IDを入力してください', 'error');
+        return;
+      }
+      if (targetId === myProfile.personalId) {
+        showToast('自分自身にはDMを送信できません', 'error');
+        return;
+      }
+      const friend = friends.find(f => f.personalId === targetId);
+      openDmWith(targetId, friend ? friend.nickname : targetId);
+      if (input) input.value = '';
+    }
+
+    function selectDmThread(targetId) {
+      activeDmTargetId = targetId;
+      const thread = dmThreads[targetId];
+      if (!thread) return;
+      thread.unread = 0;
+      updateDmUnreadBadges();
+      renderDmThreadList();
+
+      const header = document.getElementById('dm-chat-header');
+      if (header) {
+        header.innerHTML = `
+          <div class="flex items-center gap-2">
+            <span class="text-xs font-bold text-white">${escapeHtml(thread.targetName)}</span>
+            <span class="text-[10px] font-mono text-zinc-500">${escapeHtml(thread.targetId)}</span>
+          </div>
+          <button onclick="quickAddFriend('${escapeHtml(thread.targetId)}', '${escapeHtml(thread.targetName)}')" class="px-2 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[10px] text-zinc-400">
+            +フレンド登録
+          </button>
+        `;
+      }
+
+      document.getElementById('dm-input-bar')?.classList.remove('hidden');
+      renderDmMessages(targetId);
+    }
+
+    function renderDmThreadList() {
+      const listEl = document.getElementById('dm-thread-list');
+      if (!listEl) return;
+      const threads = Object.values(dmThreads);
+      if (threads.length === 0) {
+        listEl.innerHTML = `<div class="p-3 text-[11px] text-zinc-600 text-center">履歴なし</div>`;
+        return;
+      }
+      listEl.innerHTML = threads.map(t => {
+        const isActive = t.targetId === activeDmTargetId;
+        const lastMsg = t.messages[t.messages.length - 1];
+        return `
+          <button type="button" onclick="selectDmThread('${escapeHtml(t.targetId)}')"
+            class="w-full text-left p-2 rounded-xl border transition flex items-center justify-between gap-2 ${isActive ? 'bg-blue-600/15 border-blue-500/40' : 'bg-zinc-900/60 border-zinc-800/80 hover:bg-zinc-900'}">
+            <div class="min-w-0">
+              <div class="text-xs font-semibold text-zinc-200 truncate">${escapeHtml(t.targetName)}</div>
+              <div class="text-[10px] text-zinc-500 truncate">${lastMsg ? escapeHtml(lastMsg.text) : escapeHtml(t.targetId)}</div>
+            </div>
+            ${t.unread > 0 ? `<span class="px-1.5 py-0.5 rounded-full bg-blue-600 text-[10px] font-bold text-white shrink-0">${t.unread}</span>` : ''}
+          </button>
+        `;
+      }).join('');
+    }
+
+    function renderDmMessages(targetId) {
+      const area = document.getElementById('dm-messages-area');
+      const thread = dmThreads[targetId];
+      if (!area || !thread) return;
+
+      if (thread.messages.length === 0) {
+        area.innerHTML = `<div class="h-full flex items-center justify-center text-xs text-zinc-600">メッセージを送信してトークを開始しましょう</div>`;
+        return;
+      }
+
+      area.innerHTML = thread.messages.map(m => {
+        const isMe = m.senderId === myProfile.personalId;
+        const timeStr = new Date(m.timestamp).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+        return `
+          <div class="flex flex-col ${isMe ? 'items-end' : 'items-start'} animate-pop-in">
+            <div class="text-[10px] font-mono text-zinc-500 mb-0.5">${timeStr}</div>
+            <div class="${isMe ? 'bubble-me' : 'bubble-other'} px-3 py-2 text-xs sm:text-sm max-w-[80%] break-words">
+              ${escapeHtml(m.text)}
+            </div>
+          </div>
+        `;
+      }).join('');
+      area.scrollTop = area.scrollHeight;
+    }
+
+    function sendDirectMessage() {
+      if (!activeDmTargetId) return;
+      const input = document.getElementById('dm-message-input');
+      const text = (input?.value || '').trim();
+      if (!text) return;
+
+      if (containsNgWord(text)) {
+        showToast('不適切なワードが含まれているため送信できません', 'error');
+        return;
+      }
+
+      const senderDisplayName = myProfile.nickname || (document.getElementById('setup-nickname')?.value || '').trim() || myProfile.personalId;
+      const packet = {
+        kind: 'dm',
+        id: `dm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        senderId: myProfile.personalId,
+        senderName: senderDisplayName,
+        targetId: activeDmTargetId,
+        text,
+        timestamp: Date.now()
+      };
+
+      dmThreads[activeDmTargetId].messages.push(packet);
+      renderDmMessages(activeDmTargetId);
+      renderDmThreadList();
+
+      publishMqtt(`${NETWORK_NAMESPACE}/dm/${activeDmTargetId}`, packet);
+
+      if (input) input.value = '';
+    }
+
+    function receiveIncomingDm(packet) {
+      const fromId = packet.senderId;
+      if (!dmThreads[fromId]) {
+        dmThreads[fromId] = {
+          targetId: fromId,
+          targetName: packet.senderName || fromId,
+          messages: [],
+          unread: 0
+        };
+      } else if (packet.senderName) {
+        dmThreads[fromId].targetName = packet.senderName;
+      }
+
+      if (dmThreads[fromId].messages.some(m => m.id === packet.id)) return;
+      dmThreads[fromId].messages.push(packet);
+
+      const dmModalOpen = !document.getElementById('dm-modal')?.classList.contains('hidden');
+      if (dmModalOpen && activeDmTargetId === fromId) {
+        renderDmMessages(fromId);
+      } else {
+        dmThreads[fromId].unread += 1;
+        updateDmUnreadBadges();
+        showToast(`新着DM (${packet.senderName || fromId}): ${packet.text}`, 'info');
+      }
+      renderDmThreadList();
+    }
+
+    function updateDmUnreadBadges() {
+      const totalUnread = Object.values(dmThreads).reduce((sum, t) => sum + (t.unread || 0), 0);
+      ['setup-dm-badge', 'chat-dm-badge'].forEach(id => {
+        const badge = document.getElementById(id);
+        if (!badge) return;
+        if (totalUnread > 0) {
+          badge.textContent = totalUnread;
+          badge.classList.remove('hidden');
+        } else {
+          badge.classList.add('hidden');
+        }
+      });
+    }
+
+    // ==========================================
+    // 11. プロフィール編集モーダル
+    // ==========================================
+    function updateHeaderProfileBtn() {
+      const btn = document.getElementById('header-profile-btn');
+      if (btn) {
+        btn.innerHTML = renderAvatarInnerHtml(myProfile, myProfile.nickname);
+      }
+    }
+
+    function openProfileModal() {
+      draftProfile = {
+        avatarPreset: myProfile.avatarPreset,
+        customAvatar: myProfile.customAvatar
+      };
+      const nickInput = document.getElementById('edit-nickname');
+      if (nickInput) nickInput.value = myProfile.nickname;
+      updateAllPersonalIdDisplays();
+      updateAvatarPreview('edit');
+      document.getElementById('profile-modal')?.classList.remove('hidden');
+    }
+
+    function closeProfileModal() {
+      document.getElementById('profile-modal')?.classList.add('hidden');
+    }
+
+    function saveProfileChanges() {
+      const nickInput = document.getElementById('edit-nickname');
+      const newNick = (nickInput?.value || '').trim();
+      if (!newNick) {
+        showToast('ニックネームを入力してください', 'error');
+        return;
+      }
+      if (containsNgWord(newNick)) {
+        showToast('不適切な表現が含まれているため使用できません', 'error');
+        return;
+      }
+      myProfile.nickname = newNick;
+      myProfile.avatarPreset = draftProfile.avatarPreset;
+      myProfile.customAvatar = draftProfile.customAvatar;
+
+      updateHeaderProfileBtn();
+      updateMembersUI();
+      broadcastPresence();
+      closeProfileModal();
+      showToast('プロフィールを更新しました', 'success');
+    }
+
+    // ==========================================
+    // 12. グローバル関数バインド & 起動
+    // ==========================================
+    Object.assign(window, {
+      copyPersonalId,
+      copyInviteLink,
+      generateRandomRoom,
+      handleAvatarUpload,
+      clearCustomAvatar,
+      selectPresetAvatar,
+      updateAvatarPreview,
+      joinRoom,
+      leaveRoom,
+      handleTypingInput,
+      sendMessage,
+      toggleStampDrawer,
+      toggleMembersDrawer,
+      openFriendsModal,
+      closeFriendsModal,
+      addFriendByInput,
+      quickAddFriend,
+      removeFriend,
+      openDmModal,
+      closeDmModal,
+      openDmWith,
+      startDmByInput,
+      selectDmThread,
+      sendDirectMessage,
+      openProfileModal,
+      closeProfileModal,
+      saveProfileChanges
+    });
+
+    window.addEventListener('beforeunload', () => {
+      if (currentRoom) {
+        publishMqtt(`${NETWORK_NAMESPACE}/room/${encodeURIComponent(currentRoom)}`, {
+          kind: 'leave',
+          personalId: myProfile.personalId
+        });
+      }
+    });
+
+    window.addEventListener('DOMContentLoaded', () => {
+      initNetworkEngine();
+    });
+  </script>
+</body>
+</html>
